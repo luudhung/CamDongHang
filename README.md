@@ -143,3 +143,13 @@ hình. Lúc kéo camera có ảnh thu nhỏ đi theo con trỏ và ô nhận đ�
 Nút **Hướng dẫn setup** mở 7 bước có hình vector và mẫu QR LEAVEIT để in. Tự mở lần đầu, ghi nhớ khi đóng; mở lại bằng nút trên thanh công cụ. Có hướng dẫn 1/2/4 cam, ghép và đổi vị trí, QR/mã vạch, nhập mã, hàng hoàn, lưu tại máy và Drive. Hướng dẫn đóng khi camera bắt đầu quay để hiện lại hình camera.
 
 Đặt thẻ QR chứa đúng `LEAVEIT` dưới vùng để đơn: đơn che kín QR khi quay, nhấc đơn ra để cam đọc QR và kết thúc. Chỉ có chữ LEAVEIT in thường không kích hoạt tự dừng.
+
+### Lưu thư mục và tải ZIP dự phòng
+
+Mỗi video vẫn tự lưu vào thư mục đã chọn khi kết thúc quay. Tên thư mục được nhớ không có nghĩa quyền ghi vẫn còn: ứng dụng kiểm tra quyền thực tế, cảnh báo khi không ghi được, giữ bản gốc trong IndexedDB và có nút **Cấp lại quyền ghi thư mục** / **Lưu lại video chưa lưu vào thư mục**. Lỗi lưu thư mục được tách riêng khỏi lỗi tải Drive. Chỉ đánh dấu đã lưu sau khi ghi và đóng file thành công.
+
+Trong **Lưu trữ**, phía dưới danh sách video có bộ lọc ngày, ô tích từng video và các nút **Tải toàn bộ (ZIP)**, **Tải ngày đã chọn (ZIP)**, **Tải các video đã chọn**. Chọn tất cả áp dụng cho toàn bộ bộ lọc, kể cả những video chưa bấm Hiện thêm. Các video vẫn tự lưu như cũ; ZIP chỉ dùng khi cần tải dự phòng.
+
+ZIP được tạo trong Web Worker bằng tài nguyên của máy đang tải, không gửi video lên server. Có chế độ gom ZIP nhanh hoặc nén DEFLATE. Chrome/Edge dùng hộp thoại lưu để ghi từng phần trực tiếp ra ổ đĩa, ZIP64 hỗ trợ hơn 4 GB; trình duyệt không hỗ trợ hộp thoại lưu dùng tải Blob với giới hạn 512 MB mỗi ZIP. Giữ nguyên chất lượng video. Có tiến độ và nút hủy; lỗi ổ đĩa/hủy không xóa video gốc. Bản gốc không còn đọc được sẽ được liệt kê trong `CamDongHang-bao-cao.json` trong ZIP và thông báo số lượng thiếu; không âm thầm báo tải đủ.
+
+Cần mở đúng máy, đúng trình duyệt và tài khoản đã quay để lấy các video còn trong IndexedDB. Video chỉ có trên Drive phải tải từ Drive. Thử nghiệm: `npm test` bao gồm quyền bị thu hồi, ghi/đóng file thất bại, lưu bù giữ nguyên dữ liệu, cô lập tài khoản, ZIP STORE/DEFLATE, Unicode/tên trùng, báo video thiếu, hủy và lỗi ổ đĩa.

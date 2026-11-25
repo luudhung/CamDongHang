@@ -1,6 +1,7 @@
 import {openDB,type DBSchema,type IDBPDatabase} from 'idb';
 import {getClient,session,driveToken} from './config';
-export type Recording={id:string;owner:string;filename:string;code:string;cameraId:number;employee:string;duration:number;size:number;mime:string;createdAt:string;folder:string;blob?:Blob;localSaved:boolean;driveId?:string;driveUrl?:string;uploadStatus:'local'|'queued'|'uploading'|'uploaded'|'error';error?:string};
+export type Recording={id:string;owner:string;filename:string;code:string;cameraId:number;employee:string;duration:number;size:number;mime:string;createdAt:string;folder:string;blob?:Blob;localSaved:boolean;localSaveError?:string;driveId?:string;driveUrl?:string;uploadStatus:'local'|'queued'|'uploading'|'uploaded'|'error';error?:string};
+export type RecordingSummary=Omit<Recording,'blob'>&{hasBlob:boolean};
 interface LocalDB extends DBSchema {
   recordings:{key:string;value:Recording;indexes:{owner:string}};
   preferences:{key:string;value:unknown};
@@ -14,6 +15,18 @@ export async function owner(){return (await session())?.user.id||'guest';}
 export async function preference<T>(key:string,fallback:T):Promise<T>{return ((await db()).get('preferences',`${await owner()}:${key}`)).then(value=>value===undefined?fallback:value as T);}
 export async function setPreference(key:string,value:unknown){await(await db()).put('preferences',value,`${await owner()}:${key}`);}
 export async function listRecordings(){return(await db()).getAllFromIndex('recordings','owner',await owner());}
+// Do not retain all video blobs in React state while listing thousands of clips.
+export async function listRecordingSummaries():Promise<RecordingSummary[]>{
+  const database=await db(),who=await owner(),rows:RecordingSummary[]=[];
+  let cursor=await database.transaction('recordings').store.index('owner').openCursor(who);
+  while(cursor){const {blob,...metadata}=cursor.value;rows.push({...metadata,hasBlob:!!blob});cursor=await cursor.continue();}
+  return rows;
+}
+export async function getRecording(id:string,expectedOwner?:string){
+  const who=expectedOwner??await owner(),row=await(await db()).get('recordings',id);
+  if(!row||row.owner!==who)throw new Error('Không tìm thấy video trong tài khoản trên máy này.');
+  return row;
+}
 export async function syncMetadata(row:Recording){
   if(row.owner==='guest') return;
   const client=await getClient();if(!client)return;
@@ -22,7 +35,18 @@ export async function syncMetadata(row:Recording){
   if(error) throw error;
 }
 export async function updateRecording(row:Recording){await(await db()).put('recordings',row);window.dispatchEvent(new Event('cam-recordings-changed'));void syncMetadata(row).catch(error=>console.warn('Chưa đồng bộ thông tin video:',error.message));}
-export type DirectoryHandle={name:string;queryPermission(options:{mode:string}):Promise<string>;requestPermission(options:{mode:string}):Promise<string>;getFileHandle(name:string,options?:{create:boolean}):Promise<{createWritable():Promise<{write(blob:Blob):Promise<void>;close():Promise<void>}>;getFile():Promise<File>}>};
+export type DirectoryHandle={name:string;queryPermission(options:{mode:string}):Promise<string>;requestPermission(options:{mode:string}):Promise<string>;getFileHandle(name:string,options?:{create:boolean}):Promise<{createWritable():Promise<{write(blob:Blob):Promise<void>;close():Promise<void>;abort?():Promise<void>}>;getFile():Promise<File>}>};
+export type DirectoryStatus={handle:DirectoryHandle|null;permission:string;error?:string};
+export async function directoryStatus():Promise<DirectoryStatus>{
+  const handle=await preference<DirectoryHandle|null>('directory',null);
+  if(!handle)return {handle:null,permission:'none'};
+  try{return {handle,permission:await handle.queryPermission({mode:'readwrite'})};}
+  catch{return {handle,permission:'error',error:'Thư mục không còn truy cập được. Kiểm tra ổ đĩa hoặc chọn lại thư mục.'};}
+}
+// The request must be made directly inside a click, before any IndexedDB/auth await.
+export async function renewDirectoryPermission(handle:DirectoryHandle){
+  if(await handle.requestPermission({mode:'readwrite'})!=='granted')throw new Error('Chưa được cấp quyền ghi. Video vẫn được giữ trong trình duyệt.');
+}
 export async function chooseDirectory(){
   const picker=(window as unknown as {showDirectoryPicker?:(options:{mode:string})=>Promise<DirectoryHandle>}).showDirectoryPicker;
   if(!picker)throw new Error('Trình duyệt này chưa hỗ trợ chọn thư mục. Dùng Chrome/Edge hoặc tải video bằng nút Tải xuống.');
@@ -30,6 +54,35 @@ export async function chooseDirectory(){
   await setPreference('directory',handle);return handle.name;
 }
 function safeName(name:string){return name.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,150);}
+async function writeVideo(directory:DirectoryHandle,row:Recording){
+  if(await directory.queryPermission({mode:'readwrite'})!=='granted')throw new Error('Quyền ghi thư mục đã hết. Bấm Cấp lại quyền trong Lưu trữ.');
+  const blob=await recordingBlob(row);
+  const file=await directory.getFileHandle(row.filename,{create:true}),writable=await file.createWritable();
+  try{await writable.write(blob);await writable.close();}catch(error){try{await writable.abort?.();}catch{}throw error;}
+}
+async function updateLocalResult(id:string,who:string,success:boolean,message?:string){
+  const tx=(await db()).transaction('recordings','readwrite'),latest=await tx.store.get(id);
+  if(latest?.owner===who){latest.localSaved=success;latest.localSaveError=message;
+    // Migrate the old shared error field without clobbering a concurrent Drive error.
+    if(latest.uploadStatus==='local')latest.error=undefined;
+    await tx.store.put(latest);
+  }
+  await tx.done;window.dispatchEvent(new Event('cam-recordings-changed'));
+}
+export async function retryLocalSaves(ids:string[],directory:DirectoryHandle,onProgress?:(done:number,total:number)=>void,signal?:AbortSignal){
+  const who=await owner();let saved=0;const failures:{id:string;error:string}[]=[];
+  for(const [index,id] of [...new Set(ids)].entries()){
+    signal?.throwIfAborted();if(await owner()!==who)throw new Error('Tài khoản đã thay đổi. Đã dừng lưu lại video.');
+    const row=await getRecording(id,who);if(row.localSaved){onProgress?.(index+1,ids.length);continue;}
+    try{await writeVideo(directory,row);await updateLocalResult(id,who,true);saved++;}
+    catch(error){const message=error instanceof Error?error.message:'Không ghi được video. Kiểm tra dung lượng trống và thư mục.';await updateLocalResult(id,who,false,message);failures.push({id,error:message});
+      // Avoid retrying every clip against a revoked handle or a full/offline disk.
+      break;
+    }
+    onProgress?.(index+1,ids.length);
+  }
+  return {saved,failures};
+}
 export async function saveRecording(blob:Blob,info:{filename:string;code:string;cameraId:number;employee:string;duration:number},recordingOwner?:string){
   const who=recordingOwner??await owner(),now=new Date();
   const id=crypto.randomUUID();const parts=info.filename.split('.');const ext=parts.pop()||'webm';
@@ -39,9 +92,8 @@ export async function saveRecording(blob:Blob,info:{filename:string;code:string;
   await updateRecording(row);
   const directory=await(await db()).get('preferences',`${who}:directory`) as DirectoryHandle|null;
   if(directory){try{
-    if(await directory.queryPermission({mode:'readwrite'})!=='granted')throw new Error('Cần cấp lại quyền thư mục lưu.');
-    const file=await directory.getFileHandle(filename,{create:true});const writable=await file.createWritable();await writable.write(blob);await writable.close();row.localSaved=true;
-  }catch(error){row.error=error instanceof Error?error.message:'Không ghi được vào thư mục.';}}
+    await writeVideo(directory,row);row.localSaved=true;
+  }catch(error){row.localSaveError=error instanceof Error?error.message:'Không ghi được vào thư mục. Kiểm tra dung lượng và ổ đĩa.';}}
   else{downloadBlob(blob,filename);}
   if(await(await db()).get('preferences',`${who}:autoDrive`)&&who!=='guest')row.uploadStatus='queued';
   await updateRecording(row);void runUploadQueue();return row;
@@ -49,7 +101,7 @@ export async function saveRecording(blob:Blob,info:{filename:string;code:string;
 export function downloadBlob(blob:Blob,filename:string){const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 export async function recordingBlob(row:Recording):Promise<Blob>{
   if(row.blob)return row.blob;
-  const directory=await preference<DirectoryHandle|null>('directory',null);
+  const directory=await(await db()).get('preferences',`${row.owner}:directory`) as DirectoryHandle|null;
   if(directory)return(await directory.getFileHandle(row.filename)).getFile();
   throw new Error('Video nằm trên máy đã quay. Mở liên kết Drive nếu đã tải lên.');
 }
