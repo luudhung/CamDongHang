@@ -6,7 +6,7 @@ import 'fake-indexeddb/auto';
 const output=new URL('../test-results/local-recovery.mjs',import.meta.url);
 await fs.mkdir(new URL('../test-results/',import.meta.url),{recursive:true});
 await build({entryPoints:['src/lib/storage.ts'],outfile:fileURLToPath(output),bundle:true,platform:'node',format:'esm',plugins:[{name:'auth',setup(b){b.onResolve({filter:/^\.\/config$/},()=>({path:'auth',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},()=>({contents:'export const session=async()=>globalThis.testSession;export const getClient=async()=>null;export const driveToken=async()=>null;'}));}}]});
-globalThis.window=new EventTarget();globalThis.document={createElement:()=>({click(){}})};
+const requestedDownloads=[];globalThis.window=new EventTarget();globalThis.document={createElement:()=>({click(){requestedDownloads.push(this.download);}})};
 Object.defineProperty(globalThis,'navigator',{value:{onLine:false}});
 globalThis.testSession={user:{id:'owner-a'}};
 const storage=await import(output.href),database=await storage.db();
@@ -37,8 +37,22 @@ const closeFailed=await storage.saveRecording(blob,info);assert.equal(closeFaile
 failClose=false;
 const summaries=await storage.listRecordingSummaries();assert.equal(summaries.length,4);assert(summaries.every(row=>row.hasBlob&&!('blob' in row)));
 await storage.removeCachedVideo(recovered);assert.equal(await(await storage.recordingBlob(await storage.getRecording(row.id))).text(),await blob.text());
+// Direct export keeps original filenames/bytes, reuses the remembered folder,
+// skips confirmed files, and does not claim a browser download has hit the disk.
+prompted=false;const directJob=storage.saveRecordingsDirect([row.id,failed.id,closeFailed.id,failed.id],directory);assert(prompted,'request permission in the click');
+const direct=await directJob;assert.equal(direct.saved,2);assert.equal(direct.existing,1);assert.equal(direct.failed.length,0);assert.equal(direct.downloads,0);
+assert.equal(await files.get(failed.filename).text(),await blob.text());assert.equal((await storage.getRecording(failed.id)).localSaved,true);assert((await storage.getRecording(failed.id)).blob);
+const beforeDownloads=requestedDownloads.length;
+const downloads=await storage.saveRecordingsDirect([failed.id,closeFailed.id],null);assert.equal(downloads.downloads,2);assert.equal(downloads.saved,0);assert.deepEqual(requestedDownloads.slice(beforeDownloads),[failed.filename,closeFailed.filename]);
+// Re-export a file removed from disk: only the affected original is restored.
+files.delete(failed.filename);const restoredFile=await storage.saveRecordingsDirect([failed.id],directory);assert.equal(restoredFile.saved,1);assert.equal(await files.get(failed.filename).text(),await blob.text());
+const stop=new AbortController();const cancelled=await storage.saveRecordingsDirect([failed.id,closeFailed.id],null,{signal:stop.signal,onProgress:progress=>{if(progress.done===1)stop.abort();}});assert.equal(cancelled.downloads,1);assert.equal(cancelled.cancelled,true);
+const diskFailed=await storage.saveRecording(blob,info);files.delete(diskFailed.filename);failWrite=true;
+const failure=await storage.saveRecordingsDirect([diskFailed.id,failed.id],directory);assert.equal(failure.saved,0);assert.equal(failure.failed.length,1);assert((await storage.getRecording(diskFailed.id)).blob);failWrite=false;
 globalThis.testSession={user:{id:'owner-b'}};
 assert.equal((await storage.listRecordingSummaries()).length,0);await assert.rejects(storage.getRecording(row.id));
-const isolation=await storage.retryLocalSaves([failed.id],directory).catch(error=>error);assert(isolation instanceof Error);assert.equal((await nativeGet('recordings',failed.id)).localSaved,false);
+const isolation=await storage.retryLocalSaves([diskFailed.id],directory).catch(error=>error);assert(isolation instanceof Error);assert.equal((await nativeGet('recordings',diskFailed.id)).localSaved,false);
+const directIsolation=await storage.saveRecordingsDirect([failed.id],directory);assert.equal(directIsolation.saved,0);assert.equal(directIsolation.failed.length,1);
 console.log('PASS: revoked handle retains video; click renews permission; retry saves exact bytes; disk/close failures retain originals; metadata omits blobs; account isolation; concurrent Drive state preserved');
+console.log('PASS: direct folder export exact bytes/names, deduplication, existing-file skip, missing-file recovery, Downloads dispatch, cancel, full-disk retention and cross-account guard');
 process.exit(0);

@@ -69,6 +69,46 @@ async function updateLocalResult(id:string,who:string,success:boolean,message?:s
   }
   await tx.done;window.dispatchEvent(new Event('cam-recordings-changed'));
 }
+export type DirectSaveProgress={done:number;total:number;filename:string};
+export type DirectSaveResult={saved:number;existing:number;downloads:number;failed:{filename:string;error:string}[];cancelled:boolean};
+export function saveRecordingsDirect(ids:string[],directory:DirectoryHandle|null,options:{signal?:AbortSignal;onProgress?:(progress:DirectSaveProgress)=>void}={}):Promise<DirectSaveResult>{
+  // Request access to the remembered handle in the click, before reading IndexedDB.
+  let permission:Promise<void>;
+  try{permission=directory?renewDirectoryPermission(directory):Promise.resolve();}
+  catch(error){return Promise.reject(error);}
+  return run();
+  async function run(){
+    await permission;
+    const who=await owner(),unique=[...new Set(ids)];
+    const result:DirectSaveResult={saved:0,existing:0,downloads:0,failed:[],cancelled:false};
+    for(const [index,id] of unique.entries()){
+      if(options.signal?.aborted){result.cancelled=true;break;}
+      if(await owner()!==who)throw new Error('Tài khoản đã thay đổi. Đã dừng lưu video.');
+      let row:Recording;
+      try{row=await getRecording(id,who);}catch(error){result.failed.push({filename:id,error:error instanceof Error?error.message:'Không tìm thấy video.'});continue;}
+      options.onProgress?.({done:index,total:unique.length,filename:row.filename});
+      try{
+        let exists=false;
+        if(directory&&row.localSaved){try{exists=(await(await directory.getFileHandle(row.filename)).getFile()).size===row.size;}catch{/* Recover from the browser copy if the disk file disappeared. */}}
+        if(exists)result.existing++;
+        else if(directory){await writeVideo(directory,row);await updateLocalResult(row.id,who,true);result.saved++;}
+        else{
+          const blob=await recordingBlob(row);
+          if(options.signal?.aborted){result.cancelled=true;break;}
+          downloadBlob(blob,row.filename);result.downloads++;
+          // Respect browser download throttling; request many small downloads sequentially.
+          await new Promise(resolve=>setTimeout(resolve,200));
+        }
+      }catch(error){
+        const message=error instanceof Error?error.message:'Không lưu được video. Kiểm tra dung lượng ổ đĩa.';
+        result.failed.push({filename:row.filename,error:message});
+        if(directory){await updateLocalResult(row.id,who,false,message);break;}
+      }
+      options.onProgress?.({done:index+1,total:unique.length,filename:row.filename});
+    }
+    return result;
+  }
+}
 export async function retryLocalSaves(ids:string[],directory:DirectoryHandle,onProgress?:(done:number,total:number)=>void,signal?:AbortSignal){
   const who=await owner();let saved=0;const failures:{id:string;error:string}[]=[];
   for(const [index,id] of [...new Set(ids)].entries()){

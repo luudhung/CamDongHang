@@ -153,3 +153,9 @@ Trong **Lưu trữ**, phía dưới danh sách video có bộ lọc ngày, ô t�
 ZIP được tạo trong Web Worker bằng tài nguyên của máy đang tải, không gửi video lên server. Có chế độ gom ZIP nhanh hoặc nén DEFLATE. Chrome/Edge dùng hộp thoại lưu để ghi từng phần trực tiếp ra ổ đĩa, ZIP64 hỗ trợ hơn 4 GB; trình duyệt không hỗ trợ hộp thoại lưu dùng tải Blob với giới hạn 512 MB mỗi ZIP. Giữ nguyên chất lượng video. Có tiến độ và nút hủy; lỗi ổ đĩa/hủy không xóa video gốc. Bản gốc không còn đọc được sẽ được liệt kê trong `CamDongHang-bao-cao.json` trong ZIP và thông báo số lượng thiếu; không âm thầm báo tải đủ.
 
 Cần mở đúng máy, đúng trình duyệt và tài khoản đã quay để lấy các video còn trong IndexedDB. Video chỉ có trên Drive phải tải từ Drive. Thử nghiệm: `npm test` bao gồm quyền bị thu hồi, ghi/đóng file thất bại, lưu bù giữ nguyên dữ liệu, cô lập tài khoản, ZIP STORE/DEFLATE, Unicode/tên trùng, báo video thiếu, hủy và lỗi ổ đĩa.
+
+### Lưu trực tiếp không cần ZIP
+
+Trong **Lưu trữ → Video trên máy / trình duyệt này**, dùng **Lưu tất cả video vào thư mục đã chọn** để ghi từng file gốc ra đúng thư mục tự lưu đã cấu hình; không cần chọn lại thư mục nếu quyền ghi còn hiệu lực. File đã xác nhận có trong thư mục được bỏ qua; file bị xóa khỏi thư mục có thể khôi phục từ bản còn trong trình duyệt. Chỉ đánh dấu đã lưu sau khi đóng file thành công, không xóa bản dự phòng tự động.
+
+Nút **Tải tất cả video xuống Downloads** gửi từng video vào trình quản lý tải xuống; cần cho phép tải nhiều tệp nếu trình duyệt hỏi, và thư mục nhận theo cài đặt trình duyệt. Không đánh dấu đã lưu vào thư mục đã chọn cho thao tác Downloads vì ứng dụng không thể xác nhận trình duyệt đã ghi file ra đĩa. Chọn ngày để lưu ngày đó, hoặc tích từng video để chuyển sang phạm vi các video đã chọn. Có tiến độ và nút dừng. ZIP giữ trong phần tùy chọn, không cần dùng cho quy trình lưu trực tiếp. Việc tự lưu video mới giữ nguyên.
