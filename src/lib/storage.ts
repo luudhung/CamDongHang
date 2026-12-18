@@ -123,10 +123,12 @@ export async function retryLocalSaves(ids:string[],directory:DirectoryHandle,onP
   }
   return {saved,failures};
 }
-export async function saveRecording(blob:Blob,info:{filename:string;code:string;cameraId:number;employee:string;duration:number},recordingOwner?:string){
+export type RecordingDestination='device'|'drive';
+export async function saveRecording(blob:Blob,info:{filename:string;code:string;cameraId:number;employee:string;duration:number},recordingOwner?:string,options:{destination?:RecordingDestination}={}){
   const who=recordingOwner??await owner(),now=new Date();
-  const localSave=await(await db()).get('preferences',`${who}:localSave`)!==false;
-  const autoDrive=!!await(await db()).get('preferences',`${who}:autoDrive`);
+  // Phone destination belongs to this clip; do not change desktop storage preferences.
+  const localSave=options.destination?options.destination==='device':await(await db()).get('preferences',`${who}:localSave`)!==false;
+  const autoDrive=options.destination?options.destination==='drive':!!await(await db()).get('preferences',`${who}:autoDrive`);
   const id=crypto.randomUUID();const parts=info.filename.split('.');const ext=parts.pop()||'webm';
   const filename=safeName(`${parts.join('.')}_${now.getHours().toString().padStart(2,'0')}${now.getMinutes().toString().padStart(2,'0')}${now.getSeconds().toString().padStart(2,'0')}_${id.slice(0,6)}.${ext}`);
   const row:Recording={...info,id,owner:who,filename,size:blob.size,mime:blob.type,createdAt:now.toISOString(),folder:`${String(now.getDate()).padStart(2,'0')}-${String(now.getMonth()+1).padStart(2,'0')}-${now.getFullYear()}`,blob,localSaved:false,cloudOnly:!localSave&&autoDrive&&who!=='guest',uploadStatus:'local'};
@@ -135,12 +137,12 @@ export async function saveRecording(blob:Blob,info:{filename:string;code:string;
   const directory=await(await db()).get('preferences',`${who}:directory`) as DirectoryHandle|null;
   if(!row.cloudOnly&&directory){try{
     await writeVideo(directory,row);row.localSaved=true;
-  }catch(error){row.localSaveError=error instanceof Error?error.message:'Không ghi được vào thư mục. Kiểm tra dung lượng và ổ đĩa.';}}
+  }catch(error){row.localSaveError=error instanceof Error?error.message:'Không ghi được vào thư mục. Kiểm tra dung lượng và ổ đĩa.';if(options.destination==='device')downloadBlob(blob,filename);}}
   else if(!row.cloudOnly){downloadBlob(blob,filename);}
   if(autoDrive&&who!=='guest')row.uploadStatus='queued';
   await updateRecording(row);void runUploadQueue();return row;
 }
-export function downloadBlob(blob:Blob,filename:string){const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+export function downloadBlob(blob:Blob,filename:string){const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename;document.body?.appendChild(anchor);anchor.click();anchor.remove?.();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 export async function recordingBlob(row:Recording):Promise<Blob>{
   if(row.blob)return row.blob;
   const directory=await(await db()).get('preferences',`${row.owner}:directory`) as DirectoryHandle|null;
@@ -174,13 +176,15 @@ let queueBusy=false;
 export async function runUploadQueue(retry=false){
   if(queueBusy||!navigator.onLine)return;queueBusy=true;
   const process=async()=>{if(retry){for(const row of await listRecordings()){if(row.uploadStatus==='error'||row.uploadStatus==='uploading'){row.uploadStatus='queued';await updateRecording(row);}}}
-    const rows=await listRecordings();for(const row of rows.filter(item=>item.uploadStatus==='queued')){
+    // Drain clips that arrive while an earlier phone recording is uploading.
+    const who=await owner();let rows=(await listRecordings()).filter(item=>item.uploadStatus==='queued');
+    while(rows.length&&await owner()===who){for(const row of rows){
     try{row.uploadStatus='uploading';row.error=undefined;await updateRecording(row);
       const result=await uploadToDrive(row);if(!result.id)throw new Error('Drive chưa xác nhận đã lưu video.');row.driveId=result.id;row.driveUrl=result.webViewLink||`https://drive.google.com/file/d/${result.id}/view`;row.uploadStatus='uploaded';
       if(row.cloudOnly)delete row.blob;
     }catch(error){row.uploadStatus='error';row.error=error instanceof Error?error.message:'Tải Drive chưa thành công.';}
     await updateRecording(row);
-  }};
+  }rows=(await listRecordings()).filter(item=>item.uploadStatus==='queued');}};
   try{if(navigator.locks){await navigator.locks.request(`camdonghang-upload:${await owner()}`,{ifAvailable:true},async lock=>{if(lock)await process();});}else await process();}finally{queueBusy=false;}
 }
 export async function retryUploads(){await runUploadQueue(true);}

@@ -42,3 +42,12 @@
 .phone-playback{position:fixed;inset:0;z-index:150;display:flex;flex-direction:column;background:#101923;padding:max(12px,env(safe-area-inset-top)) 10px max(20px,env(safe-area-inset-bottom));gap:12px}.phone-playback header{display:flex;align-items:center;gap:12px}.phone-playback header strong{font-size:12px;overflow-wrap:anywhere;min-width:0}.phone-playback header button{font-size:11px;flex-shrink:0}.phone-playback>video{flex:1;min-height:0;width:100%;object-fit:contain;background:#080e16;border-radius:15px}.phone-playback .row{justify-content:center}.phone-playback .row button{flex:1;justify-content:center;min-height:46px}
 @media(orientation:landscape) and (max-height:600px){.phone-controls{gap:30px;margin:5px 0}.phone-record{width:54px;height:54px}.phone-round{width:36px;height:36px}.phone-status{margin:5px auto 2px}.phone-reader{display:none}.phone-stamp{top:52px}.phone-quality{top:95px}}
 @media(prefers-reduced-motion:reduce){.phone-record>span{transition:none}}
+
+/* Compact phone destination and one-tap fallback saving. */
+.phone-storage{display:flex;flex-shrink:0;justify-content:center;gap:6px;margin:5px 12px 0}
+.phone-storage button{padding:5px 9px;font-size:10px;background:transparent;border-color:#34465d;border-radius:16px}
+.phone-storage button[aria-pressed=true]{background:#224c78;border-color:#6da4ec;color:#edf6ff}
+.phone-save-hint{flex-shrink:0;margin:4px 14px 0;font-size:10px;line-height:1.4;text-align:center;color:#ffce9c}
+.phone-last-actions{display:flex;flex-shrink:0;align-items:center;justify-content:center;gap:5px;margin:3px 8px 0;min-width:0}
+.phone-last-actions button{font-size:10px;padding:4px 6px;white-space:nowrap}
+.phone-last-actions .phone-last{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis}

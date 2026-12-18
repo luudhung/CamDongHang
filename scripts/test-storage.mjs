@@ -66,6 +66,32 @@ for(let attempt=0;attempt<10;attempt++){if((await a.listRecordings()).find(row=>
 const failedCloudRow=(await a.listRecordings()).find(row=>row.id===cloudOnlyFailed.id);
 assert.equal(failedCloudRow.uploadStatus,'error');assert.equal(failedCloudRow.blob.size,clip.size,'Drive-only mode retains browser backup if upload fails');
 navigator.onLine=false;await a.retryUploads();assert.equal((await a.listRecordings()).find(row=>row.id===oldOwner.id).uploadStatus,'error');
+// Explicit phone destinations must override, without mutating, desktop preferences.
+const phoneDownloads=downloads.length;
+const phoneLocal=await a.saveRecording(clip,info,undefined,{destination:'device'});
+assert.equal(phoneLocal.cloudOnly,false);assert.equal(phoneLocal.uploadStatus,'local');assert.equal(downloads.length,phoneDownloads+1);
+assert.equal(await a.preference('localSave',true),false);assert.equal(await a.preference('autoDrive',false),true);
+await a.setPreference('localSave',true);await a.setPreference('autoDrive',false);
+const phoneCloud=await a.saveRecording(clip,info,undefined,{destination:'drive'});
+assert.equal(phoneCloud.cloudOnly,true);assert.equal(phoneCloud.uploadStatus,'queued');assert.equal(downloads.length,phoneDownloads+1);assert(phoneCloud.blob);
+assert.equal(await a.preference('localSave',false),true);assert.equal(await a.preference('autoDrive',true),false);
+// A new clip arriving during an upload must be drained without a five-minute retry delay.
+navigator.onLine=true;
+let unblockUpload,enteredUpload;
+const entered=new Promise(resolve=>enteredUpload=resolve),block=new Promise(resolve=>unblockUpload=resolve);
+let uploadCount=0;
+globalThis.fetch=async(url,options={})=>{
+  if(String(url).includes('uploadType=resumable'))return new Response('',{headers:{Location:'https://upload.example.invalid/drain'}});
+  if(String(url).includes('/drive/v3/files?'))return Response.json({files:[{id:'day-folder'}]});
+  if(uploadCount++===0){enteredUpload();await block;}
+  return Response.json({id:'drained-'+uploadCount});
+};
+const drain=a.runUploadQueue();await entered;
+const duringUpload=await a.saveRecording(clip,{...info,code:'ARRIVED-DURING-UPLOAD'},undefined,{destination:'drive'});
+unblockUpload();await drain;
+assert.equal((await a.getRecording(phoneCloud.id)).uploadStatus,'uploaded');assert.equal((await a.getRecording(duringUpload.id)).uploadStatus,'uploaded');
+assert.equal((await a.getRecording(duringUpload.id)).blob,undefined);
+console.log('PASS: phone device/Drive destination independent from desktop prefs; uploads drain clips added while busy');
 const result={localPersistence:'PASS',accountIsolation:'PASS',ownerSnapshot:'PASS',crossWindowUploadLock:'PASS',existingDatedDriveFolder:'PASS',resumablePartialAcceptance:'PASS',uploadFailureRetention:'PASS',cloudOnlyAfterConfirmation:'PASS',cloudOnlyFailureBackup:'PASS',cacheReleaseGuard:'PASS',resumableRequests:ranges,uploadSessions:starts,putCount};
 await fs.writeFile(new URL('../test-results/storage.json',import.meta.url),JSON.stringify(result,null,2));
 console.log(JSON.stringify(result,null,2));

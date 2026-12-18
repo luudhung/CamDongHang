@@ -49,6 +49,9 @@ files.delete(failed.filename);const restoredFile=await storage.saveRecordingsDir
 const stop=new AbortController();const cancelled=await storage.saveRecordingsDirect([failed.id,closeFailed.id],null,{signal:stop.signal,onProgress:progress=>{if(progress.done===1)stop.abort();}});assert.equal(cancelled.downloads,1);assert.equal(cancelled.cancelled,true);
 const diskFailed=await storage.saveRecording(blob,info);files.delete(diskFailed.filename);failWrite=true;
 const failure=await storage.saveRecordingsDirect([diskFailed.id,failed.id],directory);assert.equal(failure.saved,0);assert.equal(failure.failed.length,1);assert((await storage.getRecording(diskFailed.id)).blob);failWrite=false;
+permission='prompt';const fallbackBefore=requestedDownloads.length;
+const phoneFallback=await storage.saveRecording(blob,info,undefined,{destination:'device'});
+assert.equal(requestedDownloads.length,fallbackBefore+1,'phone must download immediately if its remembered directory permission expired');assert(phoneFallback.blob);assert.equal(phoneFallback.localSaved,false);
 globalThis.testSession={user:{id:'owner-b'}};
 assert.equal((await storage.listRecordingSummaries()).length,0);await assert.rejects(storage.getRecording(row.id));
 const isolation=await storage.retryLocalSaves([diskFailed.id],directory).catch(error=>error);assert(isolation instanceof Error);assert.equal((await nativeGet('recordings',diskFailed.id)).localSaved,false);
