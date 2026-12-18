@@ -51,3 +51,8 @@
 .phone-last-actions{display:flex;flex-shrink:0;align-items:center;justify-content:center;gap:5px;margin:3px 8px 0;min-width:0}
 .phone-last-actions button{font-size:10px;padding:4px 6px;white-space:nowrap}
 .phone-last-actions .phone-last{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+.phone-welcome{overflow-y:auto;gap:8px;padding-bottom:24px}
+.phone-welcome .phone-camera-help{margin:4px 0;max-width:340px;padding:10px 12px;border:1px solid #915e3b;border-radius:10px;background:#38291f;color:#ffdbb4;font-size:12px;line-height:1.5}
+.phone-welcome button{flex-shrink:0;touch-action:manipulation}
+.phone-cancel-opening{align-self:center;flex-shrink:0;font-size:10px;padding:4px 9px;margin-top:4px}

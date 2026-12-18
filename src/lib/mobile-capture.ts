@@ -1,17 +1,5 @@
 import {owner,saveRecording,type Recording,type RecordingDestination} from './storage';
 
-export async function openMobileCamera(video:MediaTrackConstraints,audio:boolean){
-  try{
-    const stream=await navigator.mediaDevices.getUserMedia({video,audio:audio?{echoCancellation:true,noiseSuppression:true}:false});
-    return {stream,microphoneMissing:audio&&!stream.getAudioTracks().some(track=>track.readyState==='live')};
-  }catch(error){
-    if(!audio||!['NotAllowedError','NotFoundError','NotReadableError','OverconstrainedError'].includes((error as Error).name))throw error;
-    // A denied/missing microphone must not prevent recording video. Always disclose it.
-    const stream=await navigator.mediaDevices.getUserMedia({video,audio:false});
-    return {stream,microphoneMissing:true};
-  }
-}
-
 export function mobileMime(audio:boolean){
   const types=audio?['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp8,opus','video/webm']:['video/mp4;codecs=avc1.42E01E','video/mp4','video/webm;codecs=vp8','video/webm'];
   return types.find(type=>MediaRecorder.isTypeSupported(type));
