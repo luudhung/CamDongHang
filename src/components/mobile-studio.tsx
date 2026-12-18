@@ -5,13 +5,13 @@ import {MobileCapture,MobileScanGate,persistMobileClip,stampedMobileStream,type 
 
 type TorchTrack=MediaStreamTrack&{getCapabilities():MediaTrackCapabilities&{torch?:boolean}};
 function clock(seconds:number){return `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}
-export default function MobileStudio({onRecording,onLibrary,onDesktop}:{onRecording:(recording:boolean)=>void;onLibrary:()=>void;onDesktop:()=>void}){
+export default function MobileStudio({onRecording,onLibrary,onDesktop,suspended=false}:{onRecording:(recording:boolean)=>void;onLibrary:()=>void;onDesktop:()=>void;suspended?:boolean}){
   const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),capture=useRef(new MobileCapture()),gate=useRef(new MobileScanGate()),mounted=useRef(true),worker=useRef<Worker|null>(null),scanTimer=useRef<ReturnType<typeof setTimeout>|null>(null),scanReady=useRef(false),scanWaiter=useRef<((data:{code:string|null;requiresConfirmation?:boolean})=>void)|null>(null),operation=useRef(false),generation=useRef(0),started=useRef(0),wake=useRef<WakeLockSentinel|null>(null),pendingClip=useRef<CaptureClip|null>(null);
   const latest=useRef({onRecording,onLibrary,onDesktop});latest.current={onRecording,onLibrary,onDesktop};
   const settings=useRef({returns:false,autoSwitch:true});
   const [enabled,setEnabled]=useState(false),[opening,setOpening]=useState(false),[recording,setRecording]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('Bật camera để quét QR / mã vạch'),[code,setCode]=useState(''),[elapsed,setElapsed]=useState(0),[time,setTime]=useState(''),[facing,setFacing]=useState<'environment'|'user'>('environment'),[torch,setTorch]=useState(false),[hasTorch,setHasTorch]=useState(false),[resolution,setResolution]=useState('720'),[audio,setAudio]=useState(false),[returns,setReturns]=useState(false),[autoSwitch,setAutoSwitch]=useState(true),[showSettings,setShowSettings]=useState(false),[manual,setManual]=useState(false),[manualCode,setManualCode]=useState(''),[last,setLast]=useState<Recording|null>(null),[preview,setPreview]=useState(''),[failedSave,setFailedSave]=useState(false),[scanner,setScanner]=useState('Đang tải bộ đọc mã…');
   settings.current={returns,autoSwitch};
-  const scanBlocked=useRef(false);scanBlocked.current=!!preview||manual||showSettings;
+  const scanBlocked=useRef(false);scanBlocked.current=!!preview||manual||showSettings||(suspended&&!recording);
   async function keepAwake(){try{if(navigator.wakeLock&&document.visibilityState==='visible')wake.current=await navigator.wakeLock.request('screen');}catch{/* Browser can refuse in battery-saving mode. */}}
   async function save(clip:CaptureClip){
     pendingClip.current=clip;setFailedSave(false);setSaving(true);setStatus('Đang lưu video…');
@@ -29,6 +29,10 @@ export default function MobileStudio({onRecording,onLibrary,onDesktop}:{onRecord
     if(pendingClip.current)throw new Error('Hãy lưu video trước đó trước khi quay đơn mới.');
     const rendered=stampedMobileStream(source,value,settings.current.returns);
     try{await capture.current.start(rendered.stream,value,settings.current.returns,rendered.cleanup);}catch(error){rendered.cleanup();throw error;}
+    if(!mounted.current||document.visibilityState==='hidden'){
+      const clip=await capture.current.stop();if(clip)await save(clip);
+      throw new Error('Đã dừng quay vì trang không còn ở phía trước. Mở lại camera để tiếp tục.');
+    }
     gate.current.begin(value);started.current=Date.now();setCode(value);setElapsed(0);setRecording(true);latest.current.onRecording(true);setStatus(`Đang quay #${value}`);void keepAwake();
     if('vibrate' in navigator)navigator.vibrate(60);
   }
@@ -43,13 +47,14 @@ export default function MobileStudio({onRecording,onLibrary,onDesktop}:{onRecord
   }
   useEffect(()=>{
     mounted.current=true;let disposed=false;
-    const reader=new Worker('/studio/scanner-worker.js');worker.current=reader;
+    let reader:Worker|null=null;
+    try{reader=new Worker('/studio/scanner-worker.js');worker.current=reader;}catch{setScanner('Không bật được bộ đọc mã. Bạn vẫn có thể dùng Nhập mã.');}
     const deadline=setTimeout(()=>{if(!scanReady.current&&mounted.current)setScanner('Chưa tải được bộ đọc mã. Có thể dùng Nhập mã.');},15000);
-    reader.onmessage=({data})=>{
+    if(reader)reader.onmessage=({data})=>{
       if(data.type==='ready'){scanReady.current=true;clearTimeout(deadline);setScanner('QR / mã vạch sẵn sàng');}
       else if(data.type==='result'||data.type==='error'){scanWaiter.current?.(data);scanWaiter.current=null;if(data.type==='error')setScanner('Bộ đọc gặp lỗi. Dùng Nhập mã hoặc tải lại trang.');}
     };
-    reader.onerror=()=>{scanReady.current=false;scanWaiter.current?.({code:null});scanWaiter.current=null;setScanner('Không bật được đọc mã. Dùng Nhập mã hoặc tải lại trang.');};
+    if(reader)reader.onerror=()=>{scanReady.current=false;scanWaiter.current?.({code:null});scanWaiter.current=null;setScanner('Không bật được đọc mã. Dùng Nhập mã hoặc tải lại trang.');};
     const interval=setInterval(()=>{setTime(new Date().toLocaleString('vi-VN'));if(capture.current.recording)setElapsed(Math.floor((Date.now()-started.current)/1000));else if(gate.current.current&&!operation.current)void accept('LEAVEIT',true);},500);
     const visible=()=>{if(document.visibilityState==='hidden'&&capture.current.recording){void accept('LEAVEIT',true);setError('Đã dừng quay vì ứng dụng chuyển nền. Giữ màn hình sáng và trang này ở phía trước khi quay.');}else if(document.visibilityState==='visible'&&stream.current)void keepAwake();};
     document.addEventListener('visibilitychange',visible);
@@ -57,7 +62,7 @@ export default function MobileStudio({onRecording,onLibrary,onDesktop}:{onRecord
     window.addEventListener('beforeunload',guard);
     const ended=()=>{if(!disposed){setEnabled(false);setError('Camera đã ngắt. Bấm Bật camera để mở lại.');void accept('LEAVEIT',true);}};
     const timer=setInterval(()=>{const track=stream.current?.getVideoTracks()[0];if(track?.readyState==='ended')ended();},2000);
-    return()=>{disposed=true;mounted.current=false;generation.current++;clearTimeout(deadline);clearInterval(interval);clearInterval(timer);if(scanTimer.current)clearTimeout(scanTimer.current);reader.terminate();scanReady.current=false;scanWaiter.current?.({code:null});scanWaiter.current=null;document.removeEventListener('visibilitychange',visible);window.removeEventListener('beforeunload',guard);stream.current?.getTracks().forEach(track=>track.stop());void wake.current?.release();void capture.current.stop().then(clip=>{if(clip)void persistMobileClip(clip).catch(()=>downloadBlob(clip.blob,clip.info.filename));}).catch(()=>{});latest.current.onRecording(false);};
+    return()=>{disposed=true;mounted.current=false;generation.current++;clearTimeout(deadline);clearInterval(interval);clearInterval(timer);if(scanTimer.current)clearTimeout(scanTimer.current);reader?.terminate();scanReady.current=false;scanWaiter.current?.({code:null});scanWaiter.current=null;document.removeEventListener('visibilitychange',visible);window.removeEventListener('beforeunload',guard);stream.current?.getTracks().forEach(track=>track.stop());void wake.current?.release();void capture.current.stop().then(clip=>{if(clip)void persistMobileClip(clip).catch(()=>downloadBlob(clip.blob,clip.info.filename));}).catch(()=>{});latest.current.onRecording(false);};
   },[]);
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
   async function startCamera(nextFacing=facing){
@@ -105,7 +110,7 @@ export default function MobileStudio({onRecording,onLibrary,onDesktop}:{onRecord
   async function shareLast(){if(!last)return;try{const blob=await recordingBlob(last),file=new File([blob],last.filename,{type:blob.type});if(navigator.canShare?.({files:[file]}))await navigator.share({files:[file],title:last.code});else downloadBlob(blob,last.filename);}catch(error){if((error as Error).name!=='AbortError')setError('Chưa chia sẻ được video. Dùng Tải video.');}}
   const locked=recording||opening||saving;
   return <section className="mobile-studio" aria-label="Quay đơn bằng điện thoại">
-    <div className="mobile-top"><span className="mobile-tag">ĐIỆN THOẠI</span><button aria-label="Cài đặt quay điện thoại" disabled={locked} onClick={()=>setShowSettings(!showSettings)}>⚙</button><button onClick={onLibrary}>Video</button></div>
+    <div className="mobile-top"><span className="mobile-tag">ĐIỆN THOẠI</span><button aria-label="Cài đặt quay điện thoại" disabled={locked} onClick={()=>setShowSettings(!showSettings)}>⚙</button><button disabled={locked} onClick={onLibrary}>Video</button></div>
     <div className={`phone-camera ${recording?'is-recording':''}`}>
       <video ref={video} autoPlay muted playsInline aria-label="Camera quay đóng hàng"/>
       {enabled&&<><div className="phone-stamp"><span>{time}</span><b>{recording?code:'CamDongHang'}</b></div><div className="phone-quality">{recording&&<i/>}{resolution}p · 30 FPS mục tiêu</div><div className="phone-scan-frame" aria-hidden="true"><i/><i/><i/><i/></div><span className="phone-timer">{clock(elapsed)}</span></>}
