@@ -6,16 +6,19 @@ import {pickDriveFolder} from '@/lib/google-picker';
 import type {User} from '@supabase/supabase-js';
 import SetupGuide from './setup-guide';
 import StorageVideos from './storage-videos';
+import MobileStudio from './mobile-studio';
 function ToolIcon({name}:{name:'videos'|'statistics'|'settings'|'refresh'|'reset'}){const paths={reset:'M3 12a9 9 0 1 0 3-6.7M3 3v6h6',videos:'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z',statistics:'M18 20V10M12 20V4M6 20v-6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2',refresh:'M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10'};return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>;}
 export default function Workspace(){
   const [user,setUser]=useState<User|null>(null),[ready,setReady]=useState(false),[panel,setPanel]=useState(false),[records,setRecords]=useState<RecordingSummary[]>([]),[notice,setNotice]=useState(''),[directory,setDirectory]=useState(''),[driveEmail,setDriveEmail]=useState(''),[autoDrive,setAutoDrive]=useState(false),[localSave,setLocalSave]=useState(true),[busy,setBusy]=useState(false),[recording,setRecording]=useState(false);
   const [folderStatus,setFolderStatus]=useState<DirectoryStatus>({handle:null,permission:'none'}),[fileBusy,setFileBusy]=useState(false);
+  const [mobileMode,setMobileMode]=useState<boolean|null>(null);
   const [recoveryProgress,setRecoveryProgress]=useState('');
   const refreshRunning=useRef(false);
   const frame=useRef<HTMLIFrameElement>(null);
   const [studioReady,setStudioReady]=useState(false),[query,setQuery]=useState(''),[sessionChanged,setSessionChanged]=useState(false);
   const [driveFolder,setDriveFolder]=useState<DriveFolder|null>(null),[driveLink,setDriveLink]=useState('');
-  function command(command:string,query?:string){frame.current?.contentWindow?.postMessage({type:'cam-command',command,query},location.origin);}
+  function command(command:string,query?:string){if(mobileMode){if(command==='videos')setPanel(true);return;}frame.current?.contentWindow?.postMessage({type:'cam-command',command,query},location.origin);}
+  useEffect(()=>{const phone=new URLSearchParams(location.search).get('mode')==='phone'||/Android|iPhone|iPod/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&matchMedia('(max-width:900px)').matches);setMobileMode(phone);},[]);
   async function refresh(){if(refreshRunning.current)return;refreshRunning.current=true;try{const rows=await listRecordingSummaries();setRecords(rows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)));const state=await directoryStatus();setFolderStatus(state);setDirectory(state.handle?.name||'');setAutoDrive(await preference('autoDrive',false));setLocalSave(await preference('localSave',true));}finally{refreshRunning.current=false;}}
   useEffect(()=>{let unsub:(()=>void)|undefined;void(async()=>{try{const client=await getClient();if(client){setUser((await client.auth.getSession()).data.session?.user||null);const {data}=client.auth.onAuthStateChange((_event,current)=>{setUser(current?.user||null);void refresh();});unsub=()=>data.subscription.unsubscribe();}await refresh();try{const email=(await driveToken()).email;setDriveEmail(email);const selected=await selectedDriveFolder(email);setDriveFolder(selected);if(!selected){await setPreference('localSave',true);setLocalSave(true);}else if(await preference('autoDrive',false))void retryUploads();}catch(error){await setPreference('localSave',true);setLocalSave(true);if(error instanceof Error&&error.message.includes('Cần kết nối lại Google Drive'))setNotice(error.message);}const drive=new URL(location.href).searchParams.get('drive');if(drive){setNotice(drive==='connected'?'Đã kết nối Google Drive. Hãy chọn thư mục trong My Drive.':drive==='cancelled'?'Đã hủy kết nối Drive.':'Kết nối Drive chưa thành công. Hãy thử lại.');history.replaceState(null,'','/');}}catch(error){setNotice(error instanceof Error?error.message:'Chưa tải được cấu hình.');}finally{setReady(true);}})();
     const onChange=()=>void refresh();window.addEventListener('cam-recordings-changed',onChange);
@@ -45,7 +48,7 @@ export default function Workspace(){
     finally{setFileBusy(false);setRecoveryProgress('');}
   }
   const pending=records.filter(row=>['queued','uploading','error'].includes(row.uploadStatus)).length;
-  return <main className="workspace">
+  return <main className={`workspace${mobileMode?' workspace-mobile':''}`}>
     <header className="cloudbar"><a className="brand" href="/"><span className="brand-icon">◉</span><span>CamDongHang<small><i className={recording?'recording-dot':'local-dot'}/>{recording?'ĐANG QUAY':'QUAY ĐÓNG HÀNG · TẠI MÁY'}</small></span></a>
       <nav className="cloud-actions" aria-label="Công cụ camera"><form className="quick-search" role="search" onSubmit={event=>{event.preventDefault();if(query.trim()){command('search',query.trim());setQuery('');}}}><span aria-hidden="true">⌕</span><input aria-label="Tìm nhanh vận đơn" placeholder="Tìm nhanh vận đơn…" value={query} onChange={event=>setQuery(event.target.value)} disabled={!studioReady}/></form>
         <div className="camera-tools">{(['videos','statistics','settings','refresh','reset'] as const).map(name=><button key={name} disabled={!studioReady} onClick={()=>command(name)}><ToolIcon name={name}/>{{videos:'Videos',statistics:'Thống kê',settings:'Cài đặt',refresh:'Refresh',reset:'Reset bố cục'}[name]}</button>)}</div>
@@ -54,7 +57,7 @@ export default function Workspace(){
       </nav></header>
     {notice&&<div className="notice" role="status">{notice}{sessionChanged&&<button disabled={recording||fileBusy} onClick={()=>location.reload()}>Tải lại ứng dụng</button>}<button aria-label="Đóng thông báo" onClick={()=>setNotice('')}>×</button></div>}
     {folderProblem&&<div className="local-save-warning" role="alert"><span><strong>Chưa lưu được video ra thư mục {directory}.</strong> {folderStatus.permission!=='granted'?'Cần cấp lại quyền ghi. ':''}{unsaved.length} video còn trong trình duyệt trên máy này.</span><button onClick={()=>{setPanel(true);void refresh();}}>Kiểm tra & lưu lại</button></div>}
-    {ready?<iframe ref={frame} title="Camera đóng hàng" className="studio" src="/studio/index.html" allow="camera; microphone; autoplay; fullscreen"/>:<div className="loading">Đang chuẩn bị camera…</div>}
+    {ready&&mobileMode!==null?(mobileMode?<MobileStudio onRecording={setRecording} onLibrary={()=>{setPanel(true);void refresh();}} onDesktop={()=>{if(!recording)setMobileMode(false);}}/>:<iframe ref={frame} title="Camera đóng hàng" className="studio" src="/studio/index.html" allow="camera; microphone; autoplay; fullscreen"/>):<div className="loading">Đang chuẩn bị camera…</div>}
     <footer className="app-footer"><span>Quay video đóng hàng và đọc QR/mã vạch trên máy bạn.</span><span><a href="/privacy" target="_blank">Quyền riêng tư</a> · <a href="/terms" target="_blank">Điều khoản</a></span></footer>
     {panel&&<div className="backdrop" onClick={()=>{if(!fileBusy)setPanel(false);}}><aside className="drawer" role="dialog" aria-modal="true" aria-label="Lưu trữ và tài khoản" onClick={event=>event.stopPropagation()}><div className="drawer-head"><div><small>CAMDONGHANG</small><h2>Lưu trữ & tài khoản</h2></div><button aria-label="Đóng lưu trữ" disabled={fileBusy} onClick={()=>{if(!fileBusy)setPanel(false);}}>×</button></div>
       <section><h3>Lưu video tại máy</h3><p>Mỗi video vẫn tự động lưu vào thư mục đã chọn khi kết thúc quay. Nếu trình duyệt thu hồi quyền ghi, cấp lại quyền để tiếp tục tự lưu như cũ.</p>

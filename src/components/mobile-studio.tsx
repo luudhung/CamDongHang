@@ -1,0 +1,125 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import {downloadBlob,recordingBlob,type Recording} from '@/lib/storage';
+import {MobileCapture,MobileScanGate,persistMobileClip,stampedMobileStream,type CaptureClip} from '@/lib/mobile-capture';
+
+type TorchTrack=MediaStreamTrack&{getCapabilities():MediaTrackCapabilities&{torch?:boolean}};
+function clock(seconds:number){return `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}
+export default function MobileStudio({onRecording,onLibrary,onDesktop}:{onRecording:(recording:boolean)=>void;onLibrary:()=>void;onDesktop:()=>void}){
+  const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),capture=useRef(new MobileCapture()),gate=useRef(new MobileScanGate()),mounted=useRef(true),worker=useRef<Worker|null>(null),scanTimer=useRef<ReturnType<typeof setTimeout>|null>(null),scanReady=useRef(false),scanWaiter=useRef<((data:{code:string|null;requiresConfirmation?:boolean})=>void)|null>(null),operation=useRef(false),generation=useRef(0),started=useRef(0),wake=useRef<WakeLockSentinel|null>(null),pendingClip=useRef<CaptureClip|null>(null);
+  const latest=useRef({onRecording,onLibrary,onDesktop});latest.current={onRecording,onLibrary,onDesktop};
+  const settings=useRef({returns:false,autoSwitch:true});
+  const [enabled,setEnabled]=useState(false),[opening,setOpening]=useState(false),[recording,setRecording]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('Bật camera để quét QR / mã vạch'),[code,setCode]=useState(''),[elapsed,setElapsed]=useState(0),[time,setTime]=useState(''),[facing,setFacing]=useState<'environment'|'user'>('environment'),[torch,setTorch]=useState(false),[hasTorch,setHasTorch]=useState(false),[resolution,setResolution]=useState('720'),[audio,setAudio]=useState(false),[returns,setReturns]=useState(false),[autoSwitch,setAutoSwitch]=useState(true),[showSettings,setShowSettings]=useState(false),[manual,setManual]=useState(false),[manualCode,setManualCode]=useState(''),[last,setLast]=useState<Recording|null>(null),[preview,setPreview]=useState(''),[failedSave,setFailedSave]=useState(false),[scanner,setScanner]=useState('Đang tải bộ đọc mã…');
+  settings.current={returns,autoSwitch};
+  const scanBlocked=useRef(false);scanBlocked.current=!!preview||manual||showSettings;
+  async function keepAwake(){try{if(navigator.wakeLock&&document.visibilityState==='visible')wake.current=await navigator.wakeLock.request('screen');}catch{/* Browser can refuse in battery-saving mode. */}}
+  async function save(clip:CaptureClip){
+    pendingClip.current=clip;setFailedSave(false);setSaving(true);setStatus('Đang lưu video…');
+    try{const row=await persistMobileClip(clip);pendingClip.current=null;if(mounted.current){setLast(row);setStatus(`Đã lưu ${row.code}`);}}
+    catch{if(mounted.current){setFailedSave(true);setError('Chưa lưu được video. Giữ trang này mở và bấm Lưu lại hoặc Tải bản dự phòng.');}}
+    finally{if(mounted.current)setSaving(false);}
+  }
+  async function finish(){
+    let clip:CaptureClip|null;
+    try{clip=await capture.current.stop();}finally{gate.current.ended();if(mounted.current){setRecording(false);setElapsed(0);latest.current.onRecording(false);}}
+    if(clip)await save(clip);
+  }
+  async function begin(value:string){
+    const source=video.current;if(!source||!stream.current)throw new Error('Bật camera trước khi quay.');
+    if(pendingClip.current)throw new Error('Hãy lưu video trước đó trước khi quay đơn mới.');
+    const rendered=stampedMobileStream(source,value,settings.current.returns);
+    try{await capture.current.start(rendered.stream,value,settings.current.returns,rendered.cleanup);}catch(error){rendered.cleanup();throw error;}
+    gate.current.begin(value);started.current=Date.now();setCode(value);setElapsed(0);setRecording(true);latest.current.onRecording(true);setStatus(`Đang quay #${value}`);void keepAwake();
+    if('vibrate' in navigator)navigator.vibrate(60);
+  }
+  async function accept(value:string|null,manual=false){
+    if(operation.current||pendingClip.current)return;
+    const decision=manual?(value==='LEAVEIT'?'stop':capture.current.recording?(value===gate.current.current?'stop':'switch'):'start'):gate.current.decide(value,settings.current.autoSwitch);
+    if(decision==='none'||!value)return;
+    operation.current=true;setError('');
+    try{if(decision==='stop'||decision==='switch')await finish();if((decision==='start'||decision==='switch')&&!pendingClip.current)await begin(value);}
+    catch(error){setError(error instanceof Error?error.message:'Không quay được video.');}
+    finally{operation.current=false;}
+  }
+  useEffect(()=>{
+    mounted.current=true;let disposed=false;
+    const reader=new Worker('/studio/scanner-worker.js');worker.current=reader;
+    const deadline=setTimeout(()=>{if(!scanReady.current&&mounted.current)setScanner('Chưa tải được bộ đọc mã. Có thể dùng Nhập mã.');},15000);
+    reader.onmessage=({data})=>{
+      if(data.type==='ready'){scanReady.current=true;clearTimeout(deadline);setScanner('QR / mã vạch sẵn sàng');}
+      else if(data.type==='result'||data.type==='error'){scanWaiter.current?.(data);scanWaiter.current=null;if(data.type==='error')setScanner('Bộ đọc gặp lỗi. Dùng Nhập mã hoặc tải lại trang.');}
+    };
+    reader.onerror=()=>{scanReady.current=false;scanWaiter.current?.({code:null});scanWaiter.current=null;setScanner('Không bật được đọc mã. Dùng Nhập mã hoặc tải lại trang.');};
+    const interval=setInterval(()=>{setTime(new Date().toLocaleString('vi-VN'));if(capture.current.recording)setElapsed(Math.floor((Date.now()-started.current)/1000));else if(gate.current.current&&!operation.current)void accept('LEAVEIT',true);},500);
+    const visible=()=>{if(document.visibilityState==='hidden'&&capture.current.recording){void accept('LEAVEIT',true);setError('Đã dừng quay vì ứng dụng chuyển nền. Giữ màn hình sáng và trang này ở phía trước khi quay.');}else if(document.visibilityState==='visible'&&stream.current)void keepAwake();};
+    document.addEventListener('visibilitychange',visible);
+    const guard=(event:BeforeUnloadEvent)=>{if(capture.current.recording||pendingClip.current){event.preventDefault();event.returnValue='';}};
+    window.addEventListener('beforeunload',guard);
+    const ended=()=>{if(!disposed){setEnabled(false);setError('Camera đã ngắt. Bấm Bật camera để mở lại.');void accept('LEAVEIT',true);}};
+    const timer=setInterval(()=>{const track=stream.current?.getVideoTracks()[0];if(track?.readyState==='ended')ended();},2000);
+    return()=>{disposed=true;mounted.current=false;generation.current++;clearTimeout(deadline);clearInterval(interval);clearInterval(timer);if(scanTimer.current)clearTimeout(scanTimer.current);reader.terminate();scanReady.current=false;scanWaiter.current?.({code:null});scanWaiter.current=null;document.removeEventListener('visibilitychange',visible);window.removeEventListener('beforeunload',guard);stream.current?.getTracks().forEach(track=>track.stop());void wake.current?.release();void capture.current.stop().then(clip=>{if(clip)void persistMobileClip(clip).catch(()=>downloadBlob(clip.blob,clip.info.filename));}).catch(()=>{});latest.current.onRecording(false);};
+  },[]);
+  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
+  async function startCamera(nextFacing=facing){
+    if(operation.current||capture.current.recording||saving||pendingClip.current)return;
+    operation.current=true;setOpening(true);setError('');
+    const id=++generation.current;if(scanTimer.current)clearTimeout(scanTimer.current);
+    stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;setEnabled(false);setTorch(false);setHasTorch(false);gate.current.reset();
+    try{
+      if(!navigator.mediaDevices?.getUserMedia)throw new Error('Mở CamDongHang bằng HTTPS trên Safari hoặc Chrome để dùng camera.');
+      if(typeof MediaRecorder==='undefined')throw new Error('Trình duyệt chưa hỗ trợ quay. Hãy cập nhật Safari/Chrome.');
+      const width=resolution==='1080'?1920:1280,height=resolution==='1080'?1080:720;
+      const source=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:nextFacing},width:{ideal:width},height:{ideal:height},frameRate:{ideal:30,max:30}},audio:audio?{echoCancellation:true,noiseSuppression:true}:false});
+      if(!mounted.current||generation.current!==id){source.getTracks().forEach(track=>track.stop());return;}
+      stream.current=source;video.current!.srcObject=source;await video.current!.play();
+      setFacing(nextFacing);setEnabled(true);setStatus('Chờ quét QR / mã vạch để tự động quay');setHasTorch(!!((source.getVideoTracks()[0] as TorchTrack).getCapabilities?.() as (MediaTrackCapabilities&{torch?:boolean})|undefined)?.torch);void keepAwake();
+      scanTimer.current=setTimeout(()=>void scanLoop(id),300);
+    }catch(error){setError(error instanceof Error?error.message:'Không truy cập được camera. Kiểm tra quyền camera của trang.');}
+    finally{operation.current=false;if(mounted.current)setOpening(false);}
+  }
+  const frameCanvas=useRef<HTMLCanvasElement|null>(null),passes=useRef(0),confirmation=useRef({code:'',at:0});
+  async function scanLoop(id:number){
+    if(!mounted.current||generation.current!==id)return;
+    const source=video.current;
+    try{if(scanReady.current&&source&&source.readyState>=2&&!operation.current&&!pendingClip.current&&!scanBlocked.current){
+      const canvas=frameCanvas.current??=document.createElement('canvas'),thorough=++passes.current%3===0;
+      const scale=Math.min(1,(thorough?1440:960)/Math.max(source.videoWidth,source.videoHeight));
+      canvas.width=Math.max(1,Math.round(source.videoWidth*scale));canvas.height=Math.max(1,Math.round(source.videoHeight*scale));
+      const ctx=canvas.getContext('2d',{willReadFrequently:true})!;ctx.drawImage(source,0,0,canvas.width,canvas.height);
+      const imageData=ctx.getImageData(0,0,canvas.width,canvas.height);
+      const result=await new Promise<{code:string|null;requiresConfirmation?:boolean}>(resolve=>{
+        const timeout=setTimeout(()=>{scanWaiter.current=null;scanReady.current=false;setScanner('Bộ đọc phản hồi chậm. Dùng Nhập mã hoặc tải lại trang.');resolve({code:null});},8000);
+        scanWaiter.current=data=>{clearTimeout(timeout);resolve(data);};
+        worker.current!.postMessage({type:'scan',scanId:passes.current,data:{imageData,width:canvas.width,height:canvas.height,thorough}});
+      });
+      if(generation.current!==id)return;
+      let found=result.code;
+      if(found&&result.requiresConfirmation){const previous=confirmation.current;confirmation.current={code:found,at:Date.now()};if(previous.code!==found||Date.now()-previous.at>5000)found=null;}
+      if(!scanBlocked.current)await accept(found);
+    }}catch{if(mounted.current)setScanner('Không đọc được khung hình này. Dùng Nhập mã nếu cần.');}
+    finally{if(mounted.current&&generation.current===id)scanTimer.current=setTimeout(()=>void scanLoop(id),capture.current.recording?650:350);}
+  }
+  async function flip(){if(!recording&&!opening)await startCamera(facing==='environment'?'user':'environment');}
+  async function toggleTorch(){try{const track=stream.current?.getVideoTracks()[0];if(track){await track.applyConstraints({advanced:[{torch:!torch} as MediaTrackConstraintSet]});setTorch(!torch);}}catch{setError('Camera này không bật được đèn.');}}
+  async function viewLast(){if(!last)return;try{setPreview(URL.createObjectURL(await recordingBlob(last)));}catch(error){setError(error instanceof Error?error.message:'Không mở được video.');}}
+  async function shareLast(){if(!last)return;try{const blob=await recordingBlob(last),file=new File([blob],last.filename,{type:blob.type});if(navigator.canShare?.({files:[file]}))await navigator.share({files:[file],title:last.code});else downloadBlob(blob,last.filename);}catch(error){if((error as Error).name!=='AbortError')setError('Chưa chia sẻ được video. Dùng Tải video.');}}
+  const locked=recording||opening||saving;
+  return <section className="mobile-studio" aria-label="Quay đơn bằng điện thoại">
+    <div className="mobile-top"><span className="mobile-tag">ĐIỆN THOẠI</span><button aria-label="Cài đặt quay điện thoại" disabled={locked} onClick={()=>setShowSettings(!showSettings)}>⚙</button><button onClick={onLibrary}>Video</button></div>
+    <div className={`phone-camera ${recording?'is-recording':''}`}>
+      <video ref={video} autoPlay muted playsInline aria-label="Camera quay đóng hàng"/>
+      {enabled&&<><div className="phone-stamp"><span>{time}</span><b>{recording?code:'CamDongHang'}</b></div><div className="phone-quality">{recording&&<i/>}{resolution}p · 30 FPS mục tiêu</div><div className="phone-scan-frame" aria-hidden="true"><i/><i/><i/><i/></div><span className="phone-timer">{clock(elapsed)}</span></>}
+      {!enabled&&<div className="phone-welcome"><span className="phone-camera-symbol">◉</span><h1>Quay đơn bằng điện thoại</h1><p>Đặt máy cố định. Đưa QR hoặc mã vạch vào khung để tự bắt đầu quay.</p><button className="primary" disabled={opening} onClick={()=>void startCamera()}>{opening?'Đang mở camera…':'Bật camera sau'}</button><small>Camera chỉ bật khi bạn cho phép.</small></div>}
+    </div>
+    <div className="phone-status" role="status"><i className={recording?'red':''}/>{recording?`Đang quay #${code}`:saving?'Đang lưu video…':status}</div>
+    <div className="phone-reader">{scanner}</div>
+    {last&&!recording&&<button className="phone-last" onClick={()=>void viewLast()}>✓ Đã quay {last.code} · Xem lại →</button>}
+    {error&&<div className="phone-error" role="alert">{error}<button aria-label="Đóng thông báo điện thoại" onClick={()=>setError('')}>×</button></div>}
+    {failedSave&&pendingClip.current&&<div className="row"><button disabled={saving} onClick={()=>void save(pendingClip.current!)}>Lưu lại video</button><button onClick={()=>downloadBlob(pendingClip.current!.blob,pendingClip.current!.info.filename)}>Tải bản dự phòng</button></div>}
+    <div className="phone-controls"><button className={`phone-round ${torch?'active':''}`} aria-label={torch?'Tắt đèn':'Bật đèn'} disabled={!enabled||!hasTorch} onClick={()=>void toggleTorch()}>ϟ</button><button className={`phone-record ${recording?'recording':''}`} aria-label={recording?'Dừng quay và lưu':'Nhập mã để bắt đầu quay'} disabled={!enabled||opening||saving} onClick={()=>{if(recording)void accept('LEAVEIT',true);else setManual(true);}}><span/></button><button className="phone-round" aria-label="Đổi camera trước sau" disabled={locked||!enabled} onClick={()=>void flip()}>{recording?'♙':'↻'}</button></div>
+    <div className="phone-bottom"><button disabled={!enabled||locked} onClick={()=>setManual(!manual)}>⌨ Nhập mã</button><label className="phone-return"><input type="checkbox" checked={returns} disabled={locked} onChange={event=>setReturns(event.target.checked)}/> Hàng hoàn</label></div>
+    {manual&&<form className="phone-manual" onSubmit={event=>{event.preventDefault();const value=manualCode.trim();if(value){setManual(false);setManualCode('');void accept(value,true);}}}><label htmlFor="mobile-order-code">Mã vận đơn</label><input id="mobile-order-code" autoFocus value={manualCode} onChange={event=>setManualCode(event.target.value)} placeholder="Nhập mã vận đơn…" autoComplete="off"/><button className="primary" type="submit" disabled={!manualCode.trim()}>Bắt đầu quay</button></form>}
+    {showSettings&&<div className="phone-settings"><h2>Cài đặt điện thoại</h2><label>Độ phân giải<select value={resolution} onChange={event=>setResolution(event.target.value)}><option value="720">720p · ưu tiên mượt</option><option value="1080">1080p · nhãn rõ hơn</option></select></label><label><input type="checkbox" checked={audio} onChange={event=>setAudio(event.target.checked)}/> Ghi âm microphone</label><label><input type="checkbox" checked={autoSwitch} onChange={event=>setAutoSwitch(event.target.checked)}/> Mã vận đơn mới tự chuyển sang video mới</label><p>Quét lại cùng mã sau khi đưa nhãn ra khỏi khung để kết thúc, hoặc bấm nút vuông. QR LEAVEIT cũng dừng quay.</p><p>Giữ trang này ở phía trước và màn hình sáng khi quay. Đèn, giữ sáng và chia sẻ tùy khả năng trình duyệt.</p><button className="primary" onClick={()=>{setShowSettings(false);if(enabled)void startCamera();}}>Áp dụng</button><button disabled={locked} onClick={onDesktop}>Giao diện nhiều camera</button></div>}
+    {preview&&last&&<div className="phone-playback" role="dialog" aria-modal="true" aria-label={`Xem video ${last.code}`}><header><button onClick={()=>setPreview('')}>← Quay lại</button><strong>{last.code}</strong></header><video src={preview} controls playsInline autoPlay/><div className="row"><button className="primary" onClick={()=>void recordingBlob(last).then(blob=>downloadBlob(blob,last.filename)).catch(()=>setError('Không tải được video.'))}>↓ Tải video</button><button onClick={()=>void shareLast()}>Chia sẻ</button></div></div>}
+  </section>;
+}

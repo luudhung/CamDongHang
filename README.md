@@ -159,3 +159,13 @@ Cần mở đúng máy, đúng trình duyệt và tài khoản đã quay để l
 Trong **Lưu trữ → Video trên máy / trình duyệt này**, dùng **Lưu tất cả video vào thư mục đã chọn** để ghi từng file gốc ra đúng thư mục tự lưu đã cấu hình; không cần chọn lại thư mục nếu quyền ghi còn hiệu lực. File đã xác nhận có trong thư mục được bỏ qua; file bị xóa khỏi thư mục có thể khôi phục từ bản còn trong trình duyệt. Chỉ đánh dấu đã lưu sau khi đóng file thành công, không xóa bản dự phòng tự động.
 
 Nút **Tải tất cả video xuống Downloads** gửi từng video vào trình quản lý tải xuống; cần cho phép tải nhiều tệp nếu trình duyệt hỏi, và thư mục nhận theo cài đặt trình duyệt. Không đánh dấu đã lưu vào thư mục đã chọn cho thao tác Downloads vì ứng dụng không thể xác nhận trình duyệt đã ghi file ra đĩa. Chọn ngày để lưu ngày đó, hoặc tích từng video để chuyển sang phạm vi các video đã chọn. Có tiến độ và nút dừng. ZIP giữ trong phần tùy chọn, không cần dùng cho quy trình lưu trực tiếp. Việc tự lưu video mới giữ nguyên.
+
+### Quay đơn trên điện thoại
+
+Mở trên Android/iPhone tự dùng giao diện quay dọc một camera, ưu tiên camera sau; có thể mở chủ động bằng `/?mode=phone`. Bấm **Bật camera sau**, cho phép camera; đưa QR hoặc mã vạch vào khung để tự bắt đầu. Có đồng hồ, mã đơn và ngày giờ ghi vào file, nút dừng lớn, nhập mã thủ công, hàng hoàn, 720p/1080p, mic tùy chọn, đổi camera khi không quay và đèn khi thiết bị hỗ trợ.
+
+Khi nhãn nằm yên không tự bật/tắt liên tục. Quét lại cùng mã sau khi đưa nhãn khỏi khung để kết thúc, hoặc bấm nút vuông / quét QR LEAVEIT. Nếu bật chuyển đơn, mã mới sau tối thiểu 3 giây kết thúc video cũ và bắt đầu video mới. Sau khi lưu: **Xem lại → Tải video / Chia sẻ**; chia sẻ file dùng Web Share khi trình duyệt hỗ trợ, nếu không dùng tải xuống. Video dùng cùng IndexedDB, thư mục tự lưu và hàng đợi Drive như bản máy tính. Chỉ mở một camera trên điện thoại, không đồng thời mở mọi ống kính.
+
+Giữ tab ở phía trước, không khóa màn hình khi quay. Ứng dụng xin giữ sáng nếu trình duyệt cho phép và dừng/lưu khi phát hiện chuyển nền. Trình duyệt điện thoại không đảm bảo quay nền hoặc tự ghi vào thư viện Ảnh: dùng Tải/Chia sẻ để lưu file. Flash, chia sẻ và API giữ sáng tùy thiết bị; MP4 được ưu tiên, WebM khi codec MP4 không hỗ trợ. Nếu lưu thất bại, giữ clip trong bộ nhớ để Lưu lại/Tải bản dự phòng trước khi đóng trang.
+
+Kiểm thử: camera canvas dọc 720×1280 → bộ đọc WASM thật → MediaRecorder thật → IndexedDB → phát lại file có ngày giờ/mã đơn; trạng thái QR không chớp bật/tắt, LEAVEIT, manual và đơn hàng hoàn. Chưa có kiểm thử trên iPhone/Android vật lý trong phiên này.
